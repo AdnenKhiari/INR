@@ -1,0 +1,82 @@
+# Python bytecode, caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.env/
+.env.*
+.venv/
+venv/
+ENV/
+env/
+
+# Packaging / build artifacts
+build/
+dist/
+eggs/
+*.egg-info/
+pip-wheel-metadata/
+wheels/
+*.egg
+*.whl
+
+# Installer / PyInstaller
+*.spec
+*.manifest
+
+# C extensions
+*.so
+
+# Test / coverage / caches
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.cache
+.mypy_cache/
+
+# Sphinx / docs
+docs/_build/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+*.ipynb
+
+# Data, models, outputs
+data/
+datasets/
+outputs/
+results/
+models/
+checkpoints/
+logs/
+
+# IDEs and editors
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# Miscellaneous
+*.log
+*.sql
+*.sqlite
+*.db
+.DS_Store
+Thumbs.db
+.history
+.ropeproject/
+coverage.xml
+
+# Coverage / profiling
+.prof
+
+# Ignore local secrets/config
+*.env
+secrets.json
+credentials.json
+kaggle_metadata.json
