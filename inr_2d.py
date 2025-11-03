@@ -749,6 +749,169 @@ class PEMLP(torch.nn.Module):
         return output
 
 
+## KAN-RBF (Kolmogorov-Arnold Network with Radial Basis Functions)
+class RBFKANLayer(torch.nn.Module):
+    """
+    RBF-KAN Layer using Gaussian Radial Basis Functions.
+    
+    This layer implements a Kolmogorov-Arnold representation using RBF kernels
+    instead of B-splines, providing faster computation and better handling of
+    high-frequency features.
+    
+    :param input_dim: Number of input features.
+    :param output_dim: Number of output features.
+    :param num_centers: Number of RBF centers (controls expressiveness).
+    :param alpha: Shape parameter for Gaussian RBF (default=1.0).
+    
+    :references:
+        - Kolmogorov, A. N. (1957). On the representation of continuous functions.
+        - Sid2690/RBF-KAN: https://github.com/Sid2690/RBF-KAN
+    
+    **Usage Example (Kaggle-ready snippet):**
+    
+    .. code-block:: python
+    
+        import torch
+        from inr_2d import RBFKANLayer
+        
+        # Create layer: 2D coords -> 64 features, 128 RBF centers
+        layer = RBFKANLayer(input_dim=2, output_dim=64, num_centers=128, alpha=1.0)
+        coords = torch.randn(1000, 2)  # Batch of 1000 2D coordinates
+        output = layer(coords)  # Shape: (1000, 64)
+    """
+    def __init__(self, input_dim, output_dim, num_centers, alpha=1.0):
+        super().__init__()
+        self.input_dim = input_dim
+        self.output_dim = output_dim
+        self.num_centers = num_centers
+        self.alpha = alpha
+        
+        # RBF centers: learnable positions in input space
+        self.centers = torch.nn.Parameter(torch.empty(num_centers, input_dim))
+        torch.nn.init.xavier_uniform_(self.centers)
+        
+        # Weights: how each RBF basis contributes to each output dimension
+        self.weights = torch.nn.Parameter(torch.empty(num_centers, output_dim))
+        torch.nn.init.xavier_uniform_(self.weights)
+    
+    def gaussian_rbf(self, distances):
+        """
+        Gaussian RBF kernel: exp(-alpha * d^2).
+        
+        :param distances: Pairwise distances between inputs and centers.
+        :returns: RBF activations.
+        """
+        return torch.exp(-self.alpha * distances ** 2)
+    
+    def forward(self, x):
+        """
+        Forward pass through RBF-KAN layer.
+        
+        :param x: Input tensor of shape ``(batch_size, input_dim)``.
+        :returns: Output tensor of shape ``(batch_size, output_dim)``.
+        """
+        # Compute pairwise distances: (batch_size, num_centers)
+        distances = torch.cdist(x, self.centers)
+        
+        # Apply Gaussian RBF kernel
+        basis_values = self.gaussian_rbf(distances)
+        
+        # Weighted sum: (batch_size, num_centers) @ (num_centers, output_dim)
+        output = torch.matmul(basis_values, self.weights)
+        return output
+
+
+class KAN_RBF(torch.nn.Module):
+    """
+    Kolmogorov-Arnold Network with RBF kernels for 2D implicit neural representations.
+    
+    Implements a KAN architecture using Gaussian RBF kernels instead of B-splines,
+    providing faster computation and different spectral characteristics for
+    image reconstruction and super-resolution tasks.
+    
+    :param in_features: Input dimension (2 for 2D coordinates).
+    :param out_features: Output dimension (3 for RGB).
+    :param hidden_features: Number of hidden features (width of network).
+    :param hidden_layers: Number of hidden RBF-KAN layers.
+    :param num_centers: Number of RBF centers per layer (controls capacity, default=128).
+    :param alpha: Gaussian RBF shape parameter (higher = narrower basis, default=1.0).
+    
+    :notes:
+        - Uses Xavier uniform initialization for stability.
+        - Compatible with existing INRTrainer2D interface.
+        - Coordinates expected in ``[-1, 1]`` normalized range.
+        - RBF-KAN may require more training epochs than SIREN-based models.
+        - Hyperparameters (num_centers, alpha) significantly affect performance.
+        - Recommended: num_centers in [128, 512], alpha in [0.1, 2.0].
+    
+    :references:
+        - Kolmogorov-Arnold Networks: https://arxiv.org/abs/2404.19756
+        - RBF-KAN implementation: https://github.com/Sid2690/RBF-KAN
+    
+    **Usage Example (Kaggle-ready snippet):**
+    
+    .. code-block:: python
+    
+        import torch
+        from inr_2d import KAN_RBF, INRTrainer2D, load_image_as_dataset
+        
+        # Load image as coordinate-RGB pairs
+        coords, rgb, shape = load_image_as_dataset("image.jpg", resize_to=(256, 256))
+        
+        # Create KAN-RBF model: 2D coords -> 3 RGB channels
+        model = KAN_RBF(
+            in_features=2,
+            out_features=3,
+            hidden_features=256,
+            hidden_layers=3,
+            num_centers=256,    # More centers for better capacity
+            alpha=0.5           # Wider RBF kernels for smoother features
+        )
+        
+        # Train with existing trainer (may need more epochs than SIREN)
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        trainer = INRTrainer2D(model, lr=5e-4, device=device, target_shape=shape)
+        
+        for epoch in range(200):  # RBF-KAN may need more epochs
+            loss = trainer.train_epoch(coords, rgb, bs=8192)
+            if epoch % 20 == 0:
+                metrics = trainer.compute_metrics(coords, rgb)
+                print(f"Epoch {epoch}: PSNR={metrics['psnr']:.2f} dB")
+    """
+    def __init__(self, in_features, out_features, hidden_features, hidden_layers, 
+                 num_centers=128, alpha=1.0):
+        super().__init__()
+        
+        # Build network with RBF-KAN layers
+        self.net = torch.nn.ModuleList()
+        
+        # First RBF-KAN layer: input -> hidden
+        self.net.append(RBFKANLayer(in_features, hidden_features, num_centers, alpha))
+        
+        # Hidden RBF-KAN layers
+        for _ in range(hidden_layers):
+            self.net.append(RBFKANLayer(hidden_features, hidden_features, num_centers, alpha))
+        
+        # Final linear layer: hidden -> output
+        final_linear = torch.nn.Linear(hidden_features, out_features)
+        torch.nn.init.xavier_uniform_(final_linear.weight)
+        if final_linear.bias is not None:
+            torch.nn.init.zeros_(final_linear.bias)
+        self.net.append(final_linear)
+    
+    def forward(self, coords):
+        """
+        Forward pass: map 2D coordinates to RGB values.
+        
+        :param coords: Input coordinates of shape ``(N, 2)`` normalized to ``[-1, 1]``.
+        :returns: RGB values of shape ``(N, 3)`` in range ``[0, 1]`` (apply sigmoid/clamp externally).
+        """
+        x = coords
+        for layer in self.net:
+            x = layer(x)
+        return x
+
+
 # -------- INR Trainer for 2D --------
 class INRTrainer2D:
     def __init__(self, model, lr=1e-4, loss="mse", device=None, use_tv=False, alpha=5e-4, target_shape=None):
@@ -865,7 +1028,7 @@ def compare_inr_methods(coords2d, rgb2d, shape2d, device, epochs=300):
     Adds target-aware WINNER initialization for SIREN2 using image hyper-parameters.
     """
     print("\n" + "="*60)
-    print("COMPARING INR METHODS: SIREN vs FM-SIREN vs SIREN2(WINNER) vs FINER vs FM-FINER vs HSIREN vs FM-HSIREN vs H-HSIREN vs GUASS vs WIRE vs PEMLP")
+    print("COMPARING INR METHODS: SIREN vs FM-SIREN vs SIREN2(WINNER) vs FINER vs FM-FINER vs HSIREN vs FM-HSIREN vs H-HSIREN vs GUASS vs WIRE vs PEMLP vs KAN-RBF")
     print("="*60)
 
     # Compute WINNER target-aware scales
@@ -895,7 +1058,8 @@ def compare_inr_methods(coords2d, rgb2d, shape2d, device, epochs=300):
         ),
         'GUASS': Gauss(in_features=2, out_features=3, hidden_features=256, hidden_layers=4, scale=6),
         'WIRE': Wire(in_features=2, out_features=3, hidden_features=256, hidden_layers=4, first_omega_0=35.0, scale=6, hidden_omega_0=4),
-        'PEMLP': PEMLP(in_features=2, out_features=3, hidden_features=256, hidden_layers=4)
+        'PEMLP': PEMLP(in_features=2, out_features=3, hidden_features=256, hidden_layers=4),
+        'KAN-RBF': KAN_RBF(in_features=2, out_features=3, hidden_features=256, hidden_layers=3, num_centers=256, alpha=0.5)
     }
 
     # Apply WINNER to SIREN2
@@ -1414,7 +1578,8 @@ def main():
         'H-HSIREN': 'Harmonized H-SIREN - coordinate-conditioned gating of second-layer frequencies',
         'GUASS': 'Gaussian MLP - exp(-x^2) activations',
         'WIRE': 'WIRE (Saragadam et al., 2023) - complex Gabor wavelets',
-        'PEMLP': 'Positional Encoding MLP - positional encoding + ReLU layers'
+        'PEMLP': 'Positional Encoding MLP - positional encoding + ReLU layers',
+        'KAN-RBF': 'KAN with Gaussian RBF kernels - Kolmogorov-Arnold representation using radial basis functions for fast high-frequency reconstruction'
     }
     for method, description in method_descriptions.items():
         if method in final_results:
