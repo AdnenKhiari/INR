@@ -826,20 +826,23 @@ class KAN_RBF(torch.nn.Module):
     Kolmogorov-Arnold Network with RBF kernels for 2D implicit neural representations.
     
     Implements a KAN architecture using Gaussian RBF kernels instead of B-splines,
-    providing faster training and potentially better handling of high-frequency details
-    in image reconstruction tasks.
+    providing faster computation and different spectral characteristics for
+    image reconstruction and super-resolution tasks.
     
     :param in_features: Input dimension (2 for 2D coordinates).
     :param out_features: Output dimension (3 for RGB).
     :param hidden_features: Number of hidden features (width of network).
     :param hidden_layers: Number of hidden RBF-KAN layers.
-    :param num_centers: Number of RBF centers per layer (controls capacity).
-    :param alpha: Gaussian RBF shape parameter (higher = narrower basis functions).
+    :param num_centers: Number of RBF centers per layer (controls capacity, default=128).
+    :param alpha: Gaussian RBF shape parameter (higher = narrower basis, default=1.0).
     
     :notes:
         - Uses Xavier uniform initialization for stability.
         - Compatible with existing INRTrainer2D interface.
         - Coordinates expected in ``[-1, 1]`` normalized range.
+        - RBF-KAN may require more training epochs than SIREN-based models.
+        - Hyperparameters (num_centers, alpha) significantly affect performance.
+        - Recommended: num_centers in [128, 512], alpha in [0.1, 2.0].
     
     :references:
         - Kolmogorov-Arnold Networks: https://arxiv.org/abs/2404.19756
@@ -861,17 +864,17 @@ class KAN_RBF(torch.nn.Module):
             out_features=3,
             hidden_features=256,
             hidden_layers=3,
-            num_centers=128,
-            alpha=1.0
+            num_centers=256,    # More centers for better capacity
+            alpha=0.5           # Wider RBF kernels for smoother features
         )
         
-        # Train with existing trainer
+        # Train with existing trainer (may need more epochs than SIREN)
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        trainer = INRTrainer2D(model, lr=1e-4, device=device, target_shape=shape)
+        trainer = INRTrainer2D(model, lr=5e-4, device=device, target_shape=shape)
         
-        for epoch in range(100):
+        for epoch in range(200):  # RBF-KAN may need more epochs
             loss = trainer.train_epoch(coords, rgb, bs=8192)
-            if epoch % 10 == 0:
+            if epoch % 20 == 0:
                 metrics = trainer.compute_metrics(coords, rgb)
                 print(f"Epoch {epoch}: PSNR={metrics['psnr']:.2f} dB")
     """
@@ -1056,7 +1059,7 @@ def compare_inr_methods(coords2d, rgb2d, shape2d, device, epochs=300):
         'GUASS': Gauss(in_features=2, out_features=3, hidden_features=256, hidden_layers=4, scale=6),
         'WIRE': Wire(in_features=2, out_features=3, hidden_features=256, hidden_layers=4, first_omega_0=35.0, scale=6, hidden_omega_0=4),
         'PEMLP': PEMLP(in_features=2, out_features=3, hidden_features=256, hidden_layers=4),
-        'KAN-RBF': KAN_RBF(in_features=2, out_features=3, hidden_features=256, hidden_layers=3, num_centers=128, alpha=1.0)
+        'KAN-RBF': KAN_RBF(in_features=2, out_features=3, hidden_features=256, hidden_layers=3, num_centers=256, alpha=0.5)
     }
 
     # Apply WINNER to SIREN2
